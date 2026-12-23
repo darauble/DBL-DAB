@@ -1,0 +1,34 @@
+[package]
+name = "dbl-dab"
+version = "0.1.0"
+edition = "2024"
+description = "A ShellSDR plugin: DAB and DAB+ digital radio (ETSI EN 300 401)"
+license = "GPL-3.0-or-later"
+publish = false
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+shellsdr-plugin = { path = "../ShellSDR/plugin-sdk" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rustfft = "6"
+num-complex = "0.4"
+zune-jpeg = "0.4"
+png = "0.17"
+symphonia-bundle-mp3 = { version = "0.6", default-features = false, features = ["mp1", "mp2"] }
+symphonia-core = "0.6"
+
+[dev-dependencies]
+hound = "3"
+
+[build-dependencies]
+cc = "1"
+
+[profile.release]
+# a plugin must unwind (the SDK catches panics at the boundary)
+panic = "unwind"
+
+[profile.dev]
+opt-level = 2

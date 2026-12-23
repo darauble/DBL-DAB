@@ -1,0 +1,43 @@
+DBL-DAB: DAB and DAB+ digital radio, a ShellSDR plugin
+=======================================================
+
+The plugin (lib/shellsdr/plugins/libdbl_dab.so, or plugins\dbl_dab.dll on Windows) and the tools
+dab-wav and dab-raw2wav are DBL-DAB <https://github.com/darauble/DBL-DAB>, licensed under the GNU
+General Public License version 3 or later (GPL-3 in this folder). The complete source of every
+release, faad2's included, is in that repository under the release's tag (release/v<version>)
+and in the source archive of its GitHub release.
+
+They contain the work of others, listed below with thanks. CREDITS.md in this folder also names
+the standards the decoder is written from.
+
+## ShellSDR's plugin SDK
+
+The crate shellsdr-plugin (the C interface and its Rust side), from ShellSDR
+<https://github.com/darauble/ShellSDR> (plugin-sdk/). Licence: GNU GPL version 3 or later
+(GPL-3 in this folder).
+
+## faad2 (DAB+ audio)
+
+third_party/faad2: FAAD2 2.11.2, Freeware Advanced Audio (AAC) Decoder including SBR decoding,
+compiled in unchanged (third_party/faad2/PROVENANCE.md). Copyright (C) 2003-2005 M. Bakker,
+Nero AG, and the contributors in third_party/faad2/AUTHORS; maintained at
+<https://github.com/knik0/faad2>. Licence: GNU GPL version 2 or later (GPL-2 in this folder;
+DBL-DAB uses it under version 3). Code from FAAD2 is copyright (c) Nero AG, www.nero.com.
+
+## symphonia (DAB audio, MPEG Layer II)
+
+The crates symphonia-bundle-mp3 and symphonia-core, unmodified, from
+<https://github.com/pdeljanov/Symphonia>. Licence: Mozilla Public License 2.0; its text is in
+THIRD-PARTY.md, and their source is at that address and on crates.io.
+
+## Other Rust crates
+
+RustFFT, num-complex, serde, serde_json, zune-jpeg, png and the crates they use, each under MIT,
+Apache-2.0, Zlib, 0BSD or Unlicense terms: THIRD-PARTY.md in this folder names every one with its
+version and source, and carries their licence texts and copyright notices.
+
+## Windows only
+
+dbl_dab.dll is linked with the MinGW-w64 runtime and GCC's runtime libraries; MinGW-w64's
+notices are in mingw-w64-runtime-copyright.txt (in the Windows zip). GCC's runtime libraries
+are covered by the GCC Runtime Library Exception and need no notice.

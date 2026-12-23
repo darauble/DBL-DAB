@@ -1,0 +1,216 @@
+#!/bin/bash
+# Builds the dbl-dab plugin in a container (docker/Dockerfile.build) and packs it into dist/.
+# Compile only: the cross-built library is not run.
+#
+#   tools/dev build [release|debug] [x64|arm64|win64|all]   build and pack (default: release x64)
+#   tools/dev deb [x64|arm64|all]                     build a release .deb (default: x64)
+#   tools/dev image [x64|arm64|win64|all]             (re)build the build image(s)
+#   tools/dev shell [x64|arm64|win64]                 interactive shell in the build container
+#
+#   x64     Ubuntu 24.04 and newer (also Debian 13), x86_64
+#   arm64   Debian 13 Trixie / Raspberry Pi OS 13 64-bit and newer (Pi 3, 4, 5, Zero 2 W)
+#   win64   Windows 10 / 11 x64, cross-built with MinGW (docker/Dockerfile.win): the DLL
+#           only, for when the full ShellSDR runs on Windows
+#   all     x64 arm64 win64
+#
+# The plugin SDK comes from $SDK_DIR (default ../ShellSDR/plugin-sdk), mounted read-only
+# where Cargo.toml's path (../ShellSDR/plugin-sdk) finds it.
+# Output: dist/dbl-dab-<version>-<arch>[-debug].tar.gz with
+# lib/shellsdr/plugins/libdbl_dab.so (the plugin), bin/dab-wav (decodes a recording
+# without ShellSDR), bin/dab-raw2wav and share/doc/dbl-dab/ (the licences: NOTICE, GPL-3,
+# GPL-2 of faad2, THIRD-PARTY.md of the Rust crates from tools/third-party, CREDITS.md).
+# install for yourself:  tar -C ~/.local -xzf <file>      (~/.local/lib/shellsdr/plugins/)
+# or for everyone:       sudo tar -C /usr/local -xzf <file>
+# then `shellsdr --plugins` lists DAB.
+# win64: dist/dbl-dab-<version>-win64[-debug].zip with plugins\dbl_dab.dll and the licences
+# in plugins\dbl-dab\ (also MinGW-w64's runtime notices); unpack into
+# %APPDATA%\ShellSDR\. dist/ is git-ignored; the packages are for publishing (GitHub releases).
+# deb: dist/dbl-dab_<version>-1_<amd64|arm64>.deb (a beta 0.1.1-b is 0.1.1~b-1), the same tree
+# under /usr (/usr/lib/shellsdr/plugins/, /usr/bin/), packed by tools/mkdeb (the same file as
+# ShellSDR's). Install with: sudo apt install ./dist/dbl-dab_<version>-1_<arch>.deb
+#
+# Every external ShellSDR plugin has these two commands with these output names
+# (<name>-<version>-<arch>.tar.gz, <name>_<version>-1_<arch>.deb): ShellSDR's release takes
+# them from the plugin's latest GitHub release (ShellSDR's plugins.list).
+set -euo pipefail
+
+HERE=$(cd "$(dirname "$0")/.." && pwd)
+usage() { sed -n '2,33p' "$0"; exit 2; }
+SDK_DIR=${SDK_DIR:-$HERE/../ShellSDR/plugin-sdk}
+
+CMD=${1:-}; [ $# -gt 0 ] && shift
+PROFILE=release; ARCHES=x64
+for a in "$@"; do
+    case $a in
+        release|debug) PROFILE=$a ;;
+        x64|arm64|win64) ARCHES=$a ;;
+        all) ARCHES="x64 arm64 win64" ;;
+        *) usage ;;
+    esac
+done
+
+# Two images per Linux arch: the shared radio-build-base:<arch>-<hash> (docker/Dockerfile.base,
+# the same file in ShellSDR and DSQrust, so the projects use one base image on a machine) and
+# this project's dbl-dab-build:<arch> on top of it; win64 has its own (docker/Dockerfile.win).
+# Each carries the hash of the files it was built from (label radio.recipe) and is rebuilt
+# when they change.
+PROJECT=dbl-dab
+image_name() { echo "$PROJECT-build:$1"; }
+base_hash() { sha256sum "$HERE/docker/Dockerfile.base" | cut -c1-12; }
+base_name() { echo "radio-build-base:$1-$(base_hash)"; }
+recipe() {
+    if [ "${1:-}" = win64 ]; then sha256sum "$HERE/docker/Dockerfile.win" | cut -c1-12
+    else cat "$HERE/docker/Dockerfile.base" "$HERE/docker/Dockerfile.build" | sha256sum | cut -c1-12; fi
+}
+image_recipe() { docker image inspect -f '{{index .Config.Labels "radio.recipe"}}' "$1" 2> /dev/null || true; }
+build_base() {
+    local base
+    case $1 in x64) base=ubuntu:24.04 ;; arm64) base=debian:trixie ;; esac
+    docker build -t "$(base_name "$1")" --build-arg ARCH="$1" --build-arg BASE="$base" \
+        --label radio.recipe="$(base_hash)" -f "$HERE/docker/Dockerfile.base" "$HERE/docker"
+}
+build_image() {
+    if [ "$1" = win64 ]; then
+        docker build -t "$(image_name win64)" --label radio.recipe="$(recipe win64)" \
+            -f "$HERE/docker/Dockerfile.win" "$HERE/docker"
+        return
+    fi
+    [ "$(image_recipe "$(base_name "$1")")" = "$(base_hash)" ] || build_base "$1"
+    docker build -t "$(image_name "$1")" --build-arg ARCH="$1" --build-arg BASE_IMAGE="$(base_name "$1")" \
+        --label radio.recipe="$(recipe "$1")" -f "$HERE/docker/Dockerfile.build" "$HERE/docker"
+}
+ensure_image() {
+    [ "$(image_recipe "$(image_name "$1")")" = "$(recipe "$1")" ] || build_image "$1"
+}
+
+# A container's name says what it is doing: <project>-<task>-<arch> (dbl-dab-build-arm64),
+# with this script's PID added when one of that name already exists (two runs at once).
+TASK=run
+RUN_ENV=()
+cname() {
+    local n="$PROJECT-$1-$2"
+    docker container inspect "$n" > /dev/null 2>&1 && n="$n-$$"
+    echo "$n"
+}
+
+# Separate target dir per arch, so the container's build scripts (linked against the image's
+# glibc) never mix with the host's target/. The SDK is mounted beside the project, as on the host.
+run() {
+    local arch=$1; shift
+    local tty=(); [ -t 0 ] && [ -t 1 ] && tty=(-it)
+    docker run --rm --init --name "$(cname "$TASK" "$arch")" "${tty[@]}" "${RUN_ENV[@]}" --user "$(id -u):$(id -g)" -e HOME=/tmp -e TERM \
+        -e CARGO_HOME=/work/dbl-dab/target/docker/cargo-home \
+        -e CARGO_TARGET_DIR=/work/dbl-dab/target/docker/$arch \
+        -v "$HERE:/work/dbl-dab" -v "$(cd "$SDK_DIR" && pwd):/work/ShellSDR/plugin-sdk:ro" \
+        -w /work/dbl-dab "$(image_name "$arch")" "$@"
+}
+
+VERSION=$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$HERE/Cargo.toml" | head -1)
+
+# The Windows DLL: dbl_dab.dll in plugins\, zipped into dist/.
+build_win64() {
+    local triple=x86_64-pc-windows-gnu flag=--release out=release
+    local name=$PROJECT-$VERSION-win64
+    [ "$PROFILE" = debug ] && { name=$name-debug; flag=; out=debug; }
+    ensure_image win64
+    echo "=== $name"
+    run win64 bash -euo pipefail -c "
+        cargo build --locked $flag --target $triple --lib
+        STAGE=\$CARGO_TARGET_DIR/stage
+        rm -rf \$STAGE && mkdir -p \$STAGE/plugins
+        cp \$CARGO_TARGET_DIR/$triple/$out/dbl_dab.dll \$STAGE/plugins/
+        # the licences, as Windows text files (ShellSDR loads only the folder's .dll files)
+        D=\$STAGE/plugins/dbl-dab && mkdir -p \$D
+        for f in assets/licenses/NOTICE:NOTICE.txt LICENSE:GPL-3.txt third_party/faad2/COPYING:GPL-2.txt \
+                 assets/licenses/THIRD-PARTY.md:THIRD-PARTY.md CREDITS.md:CREDITS.md \
+                 /usr/share/doc/mingw-w64-x86-64-dev/copyright:mingw-w64-runtime-copyright.txt; do
+            sed 's/\$/\r/' \${f%%:*} > \$D/\${f#*:}
+        done
+        [ '$PROFILE' = release ] && x86_64-w64-mingw32-strip --strip-unneeded \$STAGE/plugins/dbl_dab.dll
+        file \$STAGE/plugins/dbl_dab.dll | sed 's/^.*: //'
+        echo -n 'needs: '; x86_64-w64-mingw32-objdump -p \$STAGE/plugins/dbl_dab.dll | awk '/DLL Name/{printf \"%s \", \$3}'; echo
+        echo -n 'exports: '; x86_64-w64-mingw32-objdump -p \$STAGE/plugins/dbl_dab.dll | grep -o 'shellsdr_plugin_v[0-9]*' | sort -u | tr '\\n' ' '; echo
+        rm -f dist/$name.zip
+        (cd \$STAGE && zip -qr9 /work/dbl-dab/dist/$name.zip plugins)
+    "
+    ls -l "$HERE/dist/$name.zip" | awk '{print $5, $NF}'
+}
+
+# What tools/mkdeb needs besides the tree (`deb`).
+deb_env() {
+    local arch=$1
+    local deb_arch=amd64; [ "$arch" = arm64 ] && deb_arch=arm64
+    DEB_FILE=${PROJECT}_${VERSION//-/\~}-1_$deb_arch.deb
+    RUN_ENV=(
+        -e PACKAGE=$PROJECT -e "VERSION=${VERSION//-/\~}-1" -e DEB_ARCH=$deb_arch
+        -e "SUMMARY=DAB and DAB+ digital radio plugin for ShellSDR"
+        -e "DESCRIPTION=A ShellSDR plugin that adds a DAB VFO type: DAB (MP2) and DAB+ (HE-AAC v2)
+radio services of a Band III ensemble, their slideshow pictures, the transmitters
+heard and a Band III scan. ShellSDR loads it from /usr/lib/shellsdr/plugins.
+
+Also dab-wav and dab-raw2wav, which decode a baseband recording without ShellSDR."
+        -e COPYRIGHT=assets/licenses/NOTICE -e OUT=dist/$DEB_FILE
+        -e "RECOMMENDS=shellsdr"
+        -e "HOMEPAGE=https://github.com/darauble/DBL-DAB"
+    )
+    [ -n "${DEB_MAINTAINER:-}" ] && RUN_ENV+=(-e "MAINTAINER=$DEB_MAINTAINER")
+    return 0
+}
+
+case "$CMD" in
+    image)
+        for ARCH in $ARCHES; do build_image "$ARCH"; done ;;
+    shell)
+        TASK=shell; ensure_image "$ARCHES"; run "$ARCHES" bash ;;
+    build|deb)
+        TASK=$CMD; [ "$CMD" = deb ] && PROFILE=release
+        if [ ! -f "$SDK_DIR/Cargo.toml" ]; then
+            echo "no plugin SDK in $SDK_DIR (set SDK_DIR to ShellSDR's plugin-sdk)"; exit 1
+        fi
+        mkdir -p "$HERE/dist"
+        for ARCH in $ARCHES; do
+            if [ "$ARCH" = win64 ]; then
+                if [ "$CMD" = deb ]; then echo "deb: no Windows package (use build win64)"; continue; fi
+                build_win64; continue
+            fi
+            RUN_ENV=(); [ "$CMD" = deb ] && deb_env "$ARCH"
+            ensure_image "$ARCH"
+            case $ARCH in
+                x64)   TRIPLE=x86_64-unknown-linux-gnu;  STRIP=strip ;;
+                arm64) TRIPLE=aarch64-unknown-linux-gnu; STRIP=aarch64-linux-gnu-strip ;;
+            esac
+            NAME=$PROJECT-$VERSION-$ARCH; FLAG=--release; OUT=release
+            [ "$PROFILE" = debug ] && { NAME=$NAME-debug; FLAG=; OUT=debug; }
+            echo "=== $NAME"
+            run "$ARCH" bash -euo pipefail -c "
+                cargo build --locked $FLAG --target $TRIPLE --lib --bin dab-wav --bin dab-raw2wav
+                STAGE=\$CARGO_TARGET_DIR/stage
+                rm -rf \$STAGE
+                mkdir -p \$STAGE/bin \$STAGE/lib/shellsdr/plugins \$STAGE/share
+                cp \$CARGO_TARGET_DIR/$TRIPLE/$OUT/libdbl_dab.so \$STAGE/lib/shellsdr/plugins/
+                cp \$CARGO_TARGET_DIR/$TRIPLE/$OUT/dab-wav \$CARGO_TARGET_DIR/$TRIPLE/$OUT/dab-raw2wav \$STAGE/bin/
+                # the licences (the .deb also has NOTICE as its copyright file)
+                D=\$STAGE/share/doc/dbl-dab && mkdir -p \$D
+                cp assets/licenses/NOTICE assets/licenses/THIRD-PARTY.md CREDITS.md \$D/
+                cp LICENSE \$D/GPL-3
+                cp third_party/faad2/COPYING \$D/GPL-2
+                if [ '$PROFILE' = release ]; then
+                    $STRIP --strip-unneeded \$STAGE/lib/shellsdr/plugins/libdbl_dab.so
+                    $STRIP \$STAGE/bin/dab-wav \$STAGE/bin/dab-raw2wav
+                fi
+                P=\$STAGE/lib/shellsdr/plugins/libdbl_dab.so
+                file \$P | sed 's/^.*: //; s/, BuildID[^,]*//'
+                echo -n 'needs: '; objdump -p \$P | awk '/NEEDED/{printf \"%s \", \$2}'; echo
+                echo -n 'max glibc: '; objdump -T \$P | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1
+                echo -n 'exports: '; objdump -T \$P | grep -o 'shellsdr_plugin_v[0-9]*' | sort -u | tr '\\n' ' '; echo
+                if [ '$CMD' = deb ]; then
+                    STAGE=\$STAGE tools/mkdeb
+                else
+                    tar -C \$STAGE -czf dist/$NAME.tar.gz --owner=0 --group=0 bin lib share
+                fi
+            "
+            if [ "$CMD" = deb ]; then OUTF=$DEB_FILE; else OUTF=$NAME.tar.gz; fi
+            ls -l "$HERE/dist/$OUTF" | awk '{print $5, $NF}'
+        done ;;
+    *) usage ;;
+esac

@@ -1,0 +1,20 @@
+# Build-only image for the dbl-dab plugin (compiles, does not run the result), one per target,
+# used by tools/dev: the shared radio-build-base (Dockerfile.base: distribution, compilers,
+# Rust, the same file as ShellSDR's and DSQrust's). The plugin is Rust with faad2 (C, in
+# third_party/, compiled by build.rs with the base's C compilers) and links no system
+# library besides libc, libm and libgcc_s. For arm64 only the target's libc6 and libgcc-s1:
+# dpkg-shlibdeps (tools/mkdeb, `tools/dev deb`) reads their symbol files for Depends.
+#   ARCH=x64    on ubuntu:24.04, native x86_64
+#   ARCH=arm64  on debian:trixie, cross to aarch64
+ARG BASE_IMAGE
+FROM ${BASE_IMAGE}
+ARG ARCH=x64
+
+RUN set -eux; \
+    if [ "${ARCH}" = arm64 ]; then \
+        apt-get update; \
+        apt-get install -y --no-install-recommends libc6:arm64 libgcc-s1:arm64; \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
+
+WORKDIR /work/dbl-dab

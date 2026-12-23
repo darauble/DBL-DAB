@@ -1,0 +1,6 @@
+/tmp
+/target
+# recordings stay outside the repository
+*.wav
+# packages from tools/dev
+/dist/

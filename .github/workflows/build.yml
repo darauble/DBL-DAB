@@ -1,0 +1,151 @@
+# Builds the plugin's x64 and arm64 tarballs and .deb packages and the win64 DLL zip with the
+# same container build as `tools/dev build` and `tools/dev deb`, and installs the amd64 .deb on
+# Ubuntu 24.04, Ubuntu 26.04 and Debian 13. The plugin SDK comes from ShellSDR's repository at
+# SHELLSDR_REF (below). Nothing here names this plugin: the name and version come from
+# Cargo.toml, so another external plugin with the same tools/dev can use this file as it is.
+#   push to main/master   -> packages downloadable as workflow-run artifacts
+#   tag release/vX.Y.Z    -> also attached to a GitHub Release named vX.Y.Z; ShellSDR's
+#                            release attaches the .tar.gz and .deb files of this plugin's
+#                            latest release (ShellSDR's plugins.list)
+name: build
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['release/v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # ShellSDR's plugin-sdk/, which Cargo.toml finds at ../ShellSDR/plugin-sdk
+  SHELLSDR_REPO: darauble/ShellSDR
+  SHELLSDR_REF: master
+
+jobs:
+  build:
+    name: build ${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64, win64]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check tag matches Cargo.toml version
+        if: startsWith(github.ref, 'refs/tags/release/v')
+        run: |
+          tag=${GITHUB_REF_NAME#release/v}
+          ver=$(sed -n 's/^version *= *"\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$tag" != "$ver" ]; then
+            echo "::error::tag release/v$tag does not match Cargo.toml version $ver"
+            exit 1
+          fi
+
+      # Registry + per-arch target dir used by tools/dev inside the container.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/docker/cargo-home/registry
+            target/docker/cargo-home/git
+            target/docker/${{ matrix.arch }}
+          key: docker-${{ matrix.arch }}-${{ hashFiles('Cargo.lock', 'docker/Dockerfile.*') }}
+          restore-keys: docker-${{ matrix.arch }}-
+
+      - uses: actions/checkout@v4
+        with:
+          repository: ${{ env.SHELLSDR_REPO }}
+          ref: ${{ env.SHELLSDR_REF }}
+          path: .deps/ShellSDR
+          sparse-checkout: plugin-sdk
+
+      # The Rust crates' licences in the packages (assets/licenses/THIRD-PARTY.md) must be
+      # Cargo.lock's: tools/third-party writes it, here it is only checked.
+      - name: Third-party licences up to date
+        if: matrix.arch == 'x64'
+        run: |
+          ln -sfn "$GITHUB_WORKSPACE/.deps/ShellSDR" ../ShellSDR
+          tools/third-party --check
+
+      - name: Build and pack
+        env:
+          SDK_DIR: ${{ github.workspace }}/.deps/ShellSDR/plugin-sdk
+        run: tools/dev build release ${{ matrix.arch }}
+
+      - name: Debian package
+        if: matrix.arch != 'win64'
+        env:
+          SDK_DIR: ${{ github.workspace }}/.deps/ShellSDR/plugin-sdk
+        run: tools/dev deb ${{ matrix.arch }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: plugin-${{ matrix.arch }}
+          path: |
+            dist/*.tar.gz
+            dist/*.deb
+            dist/*.zip
+          if-no-files-found: error
+
+  # The amd64 .deb installs with apt and its files are there and link; the arm64 one is
+  # checked by apt's resolver (no arm64 runner).
+  install-test:
+    name: install on ${{ matrix.distro }}
+    needs: build
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        distro: ['ubuntu:24.04', 'ubuntu:26.04', 'debian:trixie']
+    container: ${{ matrix.distro }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Install the amd64 package with apt
+        run: |
+          apt-get update -qq
+          apt-get install -y --no-install-recommends ./dist/*_amd64.deb
+      - name: Check the files
+        run: |
+          pkg=$(dpkg-deb -f dist/*_amd64.deb Package)
+          dpkg -L "$pkg"
+          ls /usr/lib/shellsdr/plugins/*.so
+          for f in copyright NOTICE GPL-3 GPL-2 THIRD-PARTY.md CREDITS.md; do test -s "/usr/share/doc/$pkg/$f"; done
+          ! ldd /usr/lib/shellsdr/plugins/*.so $(dpkg -L "$pkg" | grep '^/usr/bin/') | grep 'not found'
+      - name: Resolve the arm64 package's dependencies
+        run: |
+          dpkg --add-architecture arm64
+          if [ -f /etc/apt/sources.list.d/ubuntu.sources ]; then
+            sed -i '/^Types:/a Architectures: amd64' /etc/apt/sources.list.d/ubuntu.sources
+            . /etc/os-release
+            printf 'Types: deb\nURIs: http://ports.ubuntu.com/ubuntu-ports\nSuites: %s %s-updates\nComponents: main universe\nArchitectures: arm64\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+              "$VERSION_CODENAME" "$VERSION_CODENAME" > /etc/apt/sources.list.d/ports.sources
+          fi
+          apt-get update -qq
+          apt-get install -s -y --no-install-recommends ./dist/*_arm64.deb > /dev/null
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/release/v')
+    needs: [build, install-test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ver=${GITHUB_REF_NAME#release/}
+          name=${GITHUB_REPOSITORY#*/}
+          gh release create "$GITHUB_REF_NAME" dist/*.tar.gz dist/*.deb dist/*.zip \
+            --title "$name $ver" --generate-notes

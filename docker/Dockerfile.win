@@ -1,0 +1,25 @@
+# Build-only image for the Windows plugin DLL, used by tools/dev (arch win64): cross-compiles
+# dbl_dab.dll with MinGW-w64 on Ubuntu 24.04 and packs it as a zip. Nothing here runs
+# Windows code. ShellSDR loads it from %APPDATA%\ShellSDR\plugins\ (and the other Windows
+# plugin folders) once the full ShellSDR runs on Windows.
+FROM ubuntu:24.04
+ARG RUST_VERSION=1.100.1
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8
+
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential gcc-mingw-w64-x86-64 \
+        binutils-mingw-w64-x86-64 zip ca-certificates file rustup; \
+    rm -rf /var/lib/apt/lists/*
+
+ENV RUSTUP_HOME=/opt/rustup \
+    RUSTUP_TOOLCHAIN=${RUST_VERSION}
+RUN set -eux; \
+    rustup toolchain install ${RUST_VERSION} --profile minimal --no-self-update \
+        --target x86_64-pc-windows-gnu; \
+    chmod -R a+rwX /opt/rustup
+
+ENV CARGO_TARGET_X86_64_PC_WINDOWS_GNU_LINKER=x86_64-w64-mingw32-gcc
+
+WORKDIR /work/dbl-dab
