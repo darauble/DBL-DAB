@@ -114,7 +114,10 @@ jobs:
           pkg=$(dpkg-deb -f dist/*_amd64.deb Package)
           dpkg -L "$pkg"
           ls /usr/lib/shellsdr/plugins/*.so
-          for f in copyright NOTICE GPL-3 GPL-2 THIRD-PARTY.md CREDITS.md; do test -s "/usr/share/doc/$pkg/$f"; done
+          # In the package, not on disk: the docker images keep only copyright under /usr/share/doc
+          for f in copyright NOTICE GPL-3 GPL-2 THIRD-PARTY.md CREDITS.md; do
+            dpkg-deb -c dist/*_amd64.deb | grep -q " \./usr/share/doc/$pkg/$f$" || { echo "::error::$f missing"; exit 1; }
+          done
           ! ldd /usr/lib/shellsdr/plugins/*.so $(dpkg -L "$pkg" | grep '^/usr/bin/') | grep 'not found'
       - name: Resolve the arm64 package's dependencies
         run: |
