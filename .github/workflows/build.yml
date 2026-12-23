@@ -21,7 +21,7 @@ permissions:
 env:
   # ShellSDR's plugin-sdk/, which Cargo.toml finds at ../ShellSDR/plugin-sdk
   SHELLSDR_REPO: darauble/ShellSDR
-  SHELLSDR_REF: master
+  SHELLSDR_REF: main
 
 jobs:
   build:
