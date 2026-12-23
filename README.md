@@ -79,7 +79,7 @@ tools/dev deb arm64              # -> dist/dbl-dab_<version>-1_arm64.deb  (also 
 A beta `0.1.1-b` is the Debian version `0.1.1~b-1`, so the release sorts after it.
 
 **Releases:** the GitHub workflow (`.github/workflows/build.yml`) builds the same packages on every
-push, with the SDK from ShellSDR's `master`, and installs the x86_64 `.deb` on Ubuntu 24.04, 26.04
+push, with the SDK from ShellSDR's `main`, and installs the x86_64 `.deb` on Ubuntu 24.04, 26.04
 and Debian 13. A tag `release/vX.Y.Z` (it must match `Cargo.toml`'s version) makes the GitHub
 release with all the packages. ShellSDR's next release takes the `.tar.gz` and `.deb` files of the
 latest one, checks that the plugin loads and attaches them (ShellSDR's `plugins.list`).
